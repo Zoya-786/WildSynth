@@ -1,0 +1,34 @@
+# Species selection and deterministic class mapping configuration.
+# Profiles supported: default, custom, all_eligible, rare_analysis
+
+active_profile: default
+
+# Default 6-class baseline profile (contiguous YOLO IDs 0..5)
+classes:
+  deer: [380, 378, 384, 144, 370, 9, 150, 62, 571]
+  elephant: [90]
+  ocelot: [10]
+  puma: [6]
+  jaguar: [24]
+  zebra: [111]
+
+# Empty/background category ID (excluded from YOLO object classes)
+empty_categories: [0]
+
+# Preserved in master metadata for future GAN experiments; excluded from baseline detector
+rare_species:
+  tiger: [154]
+  leopard: [104]
+  wild_boar: [145]
+
+# Optional custom mapping (used when active_profile: custom)
+custom_classes: {}
+
+# Eligibility thresholds for 'all_eligible' profile
+all_eligible_requirements:
+  min_total_images: 500
+  min_usable_annotations: 300
+  min_night_images: 100
+  min_camera_locations: 5
+  min_sequences: 20
+  exclude_categories: [0]

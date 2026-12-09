@@ -1,0 +1,33 @@
+# Location-based and leakage-controlled dataset splitting configuration.
+
+seed: 42
+
+target_ratios:
+  train: 0.70
+  val: 0.15
+  test: 0.15
+
+grouping:
+  primary_key: location
+  enforce_sequence_isolation: true
+  enforce_duplicate_isolation: true
+  enforce_near_duplicate_isolation: false
+
+minimum_coverage:
+  min_train_per_class: 1
+  min_val_per_class: 1
+  min_test_per_class: 1
+  min_night_per_split: 1
+  min_locations_per_split: 1
+
+yolo:
+  link_mode: auto          # auto (symlink on Linux, copy fallback on Windows) | symlink | copy
+  include_negatives: true
+  overwrite_existing: false
+  version_tag: v1
+
+gan_ready:
+  link_mode: auto
+  include_backgrounds: false
+  day_illumination_types: ["day_normal", "day_low_light"]
+  night_illumination_types: ["night_ir_like", "night_rgb"]

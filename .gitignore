@@ -1,0 +1,73 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Secrets and credentials
+.env
+.env.*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+kaggle.json
+*token*
+*secret*
+*password*
+
+# Raw and generated wildlife data (never commit actual dataset or large outputs)
+data/raw/
+data/processed/
+data/external/
+*.jpg
+*.jpeg
+*.JPG
+*.JPEG
+*.png
+*.PNG
+*.bmp
+*.tif
+*.tiff
+*.npy
+*.npz
+!tests/fixtures/**/*.json
+!tests/fixtures/**/*.yaml
+
+# Large generated manifests, reports, logs, checkpoints, and runs
+reports/
+experiments/
+checkpoints/
+logs/
+runs/
+weights/
+*.pt
+*.pth
+*.onnx
+*.engine
+*.ckpt
+*.csv
+*.parquet
+
+# Keep small checked-in fixture CSVs if any
+!tests/fixtures/**/*.csv
+
+# IDE and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

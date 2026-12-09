@@ -1,0 +1,25 @@
+# Dataset and output paths configuration.
+# Override raw_root via CLI --data-root or environment variable IWILDCAM_DATA_ROOT.
+
+dataset:
+  name: iwildcam2022
+  raw_root: /home/labuser-AI-2/wildlife_project/data/iwildcam2022/iwildcam-2022
+  train_images_dir: train
+  test_images_dir: test
+  instance_masks_dir: instance-masks
+  train_annotations_file: metadata/iwildcam2022_train_annotations.json
+  megadetector_file: metadata/iwildcam2022_mdv4_detections.json
+  gps_locations_file: metadata/gps_locations.json
+  train_prefix: train/
+
+outputs:
+  processed_dir: data/processed
+  metadata_dir: data/processed/metadata
+  splits_dir: data/processed/splits
+  yolo_dir: data/processed/yolo
+  gan_ready_dir: data/processed/gan_ready
+  repaired_images_dir: data/processed/repaired_images
+  reports_dir: reports
+  experiments_dir: experiments
+  checkpoints_dir: checkpoints
+  logs_dir: logs

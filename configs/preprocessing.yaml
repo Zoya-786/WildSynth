@@ -1,0 +1,61 @@
+# Preprocessing, integrity, duplicate detection, and illumination analysis settings.
+
+runtime:
+  num_workers: 4          # Bounded for 16 GB RAM NVIDIA server
+  chunk_size: 2000        # Incremental checkpoint chunk size
+  resume: true
+  limit: null             # Set integer only for debugging; null processes all records
+  thumbnail_max_side: 256 # Used only for in-memory pixel statistics; originals untouched
+
+integrity:
+  allowed_extensions: [".jpg", ".jpeg", ".png"]
+  strict_decode: true
+  capture_decoder_warnings: true
+  damaged_handling: exclude   # exclude | flag_only | repair_copy
+  enable_repair_copy: false   # Never overwrite originals; only copy if explicitly enabled
+
+duplicates:
+  compute_content_hash: true
+  hash_algorithm: sha256
+  enable_near_duplicate: false   # Optional perceptual dHash (disabled by default for speed)
+  near_duplicate_hamming_threshold: 4
+
+illumination:
+  timestamp:
+    day_start_hour: 6
+    day_end_hour: 18       # 06:00 <= hour < 18:00 -> day
+    night_start_hour: 20
+    night_end_hour: 5      # hour >= 20:00 or hour < 05:00 -> night
+  brightness_thresholds:
+    extremely_dark_max: 30.0
+    low_light_max: 60.0
+    moderate_max: 100.0
+  dark_pixel_threshold: 40
+  grayscale_channel_diff_threshold: 5.0
+  compute_blur_score: true
+  use_gps_solar_if_available: false
+
+annotations:
+  animal_category_id: "1"
+  person_category_id: "2"
+  vehicle_category_id: "3"
+  min_confidence: 0.70
+  empty_reject_animal_confidence: 0.20
+  pseudo_label_mode: conservative   # conservative | permissive
+  min_box_side: 0.001
+  min_box_area: 0.00001
+  clip_out_of_bounds: true
+  significant_clip_delta: 0.02
+  max_negative_to_positive_ratio: 0.30
+  seed: 42
+
+masks:
+  enabled: true
+  filename_pattern: null   # Auto-discover at runtime unless explicitly set, e.g. "{image_id}.png"
+  compare_to_boxes: true
+  max_inspect_samples: 500
+
+eda:
+  generate_plots: true
+  generate_contact_sheets: true
+  contact_sheet_samples_per_group: 12

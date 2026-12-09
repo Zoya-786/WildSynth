@@ -1,0 +1,54 @@
+# Shared baseline training and evaluation configuration.
+
+training:
+  model: yolov8n.pt
+  epochs: 50
+  imgsz: 640
+  batch: 16
+  workers: 2
+  device: 0
+  amp: true
+  seed: 42
+  deterministic: true
+  cache: false
+  optimizer: AdamW
+  lr0: 0.001
+  momentum: 0.9
+  weight_decay: 0.0005
+  patience: 15
+  save_period: 5
+  exist_ok: false
+  resume: false
+  # Consistent controlled baseline augmentation policy:
+  # disable unnecessary illumination/geometric shifts for fair comparison.
+  augmentations:
+    hsv_h: 0.0
+    hsv_s: 0.0
+    hsv_v: 0.0
+    degrees: 0.0
+    translate: 0.0
+    scale: 0.0
+    shear: 0.0
+    perspective: 0.0
+    flipud: 0.0
+    fliplr: 0.5
+    mosaic: 0.0
+    mixup: 0.0
+    copy_paste: 0.0
+    erasing: 0.0
+    auto_augment: null
+
+smoke_test:
+  epochs: 1
+  max_train_images: 128
+  max_val_images: 64
+  batch: 8
+
+evaluation:
+  imgsz: 640
+  batch: 16
+  conf: 0.25
+  iou: 0.50
+  max_det: 100
+  save_visual_samples: 12
+  primary_subset: night
