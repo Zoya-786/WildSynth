@@ -1,0 +1,6 @@
+experiment_name: baseline_B_real_night
+description: "Experiment B: Real night-only baseline YOLOv8n trained strictly on eligible real night-time training images and night negatives."
+dataset_variant: night_only_train
+dataset_yaml: data/processed/yolo/dataset_night_train.yaml
+output_dir: experiments/baseline_B
+checkpoint_dir: checkpoints/baseline_B

@@ -109,6 +109,10 @@ def run_inspection_and_eda(cfg: ProjectConfig, limit: int | None = None) -> dict
         df["file_exists"] = df["original_image_path"].map(lambda p: Path(p).exists())
 
     categories = parse_categories(cfg.train_annotations_path)
+    test_info = cfg.raw_root / cfg.dataset["dataset"].get(
+        "test_information_file", "metadata/iwildcam2022_test_information.json",
+    )
+    official_test_count = sum(1 for _ in stream_json_array(test_info, "images")) if test_info.is_file() else None
     md_summary = inspect_megadetector_summary(
         cfg.megadetector_path,
         train_prefix=cfg.dataset["dataset"].get("train_prefix", "train/"),
@@ -121,15 +125,23 @@ def run_inspection_and_eda(cfg: ProjectConfig, limit: int | None = None) -> dict
         sp_img_sets: dict[int, set[str]] = {}
         sp_night_sets: dict[int, set[str]] = {}
         sp_loc_sets: dict[int, set[str]] = {}
+        sp_sequence_sets: dict[int, set[str]] = {}
+        sp_boxes: Counter[int] = Counter()
         has_illum = "is_night" in df.columns
         for row in df.itertuples(index=False):
-            cats = [int(c) for c in str(row.original_category_ids or "").split(";") if c != ""]
+            cats = [] if pd.isna(row.original_category_ids) else [
+                int(c) for c in str(row.original_category_ids).split(";") if c
+            ]
             for cid in set(cats):
                 sp_img_sets.setdefault(cid, set()).add(str(row.image_id))
                 if has_illum and bool(row.is_night):
                     sp_night_sets.setdefault(cid, set()).add(str(row.image_id))
-                if str(row.location):
+                if pd.notna(row.location) and str(row.location):
                     sp_loc_sets.setdefault(cid, set()).add(str(row.location))
+                if pd.notna(row.sequence_id) and str(row.sequence_id):
+                    sp_sequence_sets.setdefault(cid, set()).add(str(row.sequence_id))
+                if len(cats) == 1 and getattr(row, "eligibility_status", "") == "eligible_positive":
+                    sp_boxes[cid] += int(row.num_valid_boxes)
 
         for cid, img_set in sorted(sp_img_sets.items(), key=lambda kv: -len(kv[1])):
             species_records.append(
@@ -139,6 +151,8 @@ def run_inspection_and_eda(cfg: ProjectConfig, limit: int | None = None) -> dict
                     "unique_images": len(img_set),
                     "night_images": len(sp_night_sets.get(cid, set())),
                     "unique_locations": len(sp_loc_sets.get(cid, set())),
+                    "unique_sequences": len(sp_sequence_sets.get(cid, set())),
+                    "eligible_boxes": sp_boxes[cid],
                 }
             )
 
@@ -165,6 +179,7 @@ def run_inspection_and_eda(cfg: ProjectConfig, limit: int | None = None) -> dict
         "total_unique_images": int(df["image_id"].nunique()) if not df.empty else 0,
         "total_rows": len(df),
         "total_categories_in_json": len(categories),
+        "official_unlabeled_test_images": official_test_count,
         "available_images": int(df["file_exists"].sum()) if "file_exists" in df.columns else None,
         "missing_images": int((~df["file_exists"]).sum()) if "file_exists" in df.columns else None,
         "unique_camera_locations": int(df["location"].nunique()) if not df.empty else 0,
@@ -280,7 +295,8 @@ def _generate_contact_sheets(
         canvas = Image.new("RGB", (cols * thumb_w, rows * thumb_h), color=(20, 20, 20))
         draw = ImageDraw.Draw(canvas)
         for idx, row in enumerate(valid.itertuples(index=False)):
-            img_path = Path(getattr(row, "effective_image_path", "") or row.original_image_path)
+            effective = getattr(row, "effective_image_path", "")
+            img_path = Path(effective if pd.notna(effective) and effective else row.original_image_path)
             if not img_path.exists():
                 continue
             try:

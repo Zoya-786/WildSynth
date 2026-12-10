@@ -73,3 +73,8 @@ Practical fixes for common issues on Windows local development and the NVIDIA Li
 ### 14. GitHub Authentication Problems
 - **Cause**: GitHub no longer accepts account passwords for HTTPS `git push` / `git clone`.
 - **Fix**: Generate a Personal Access Token (PAT) on GitHub (Settings -> Developer settings -> Personal access tokens) and enter it when prompted for a password, or set up an SSH key (`ssh-keygen -t ed25519`).
+### Illumination review coverage and stale manifests
+
+If `train-illumination` reports insufficient class or camera coverage, add manual reviews from additional frozen training cameras. An ambiguous image can remain `uncertain`. Keep detector validation and test labels out of model development.
+
+After importing reviews, run `apply-illumination` and then `split` to refresh the frozen manifests. Build and validate YOLO again before training. A changed YOLO fingerprint requires an explicit rebuild or a separate output root. Preserve the original build for resuming or evaluating existing checkpoints. For legacy migrations, follow the archived annotation and split reuse commands in the [NVIDIA guide](NVIDIA_SETUP.md).

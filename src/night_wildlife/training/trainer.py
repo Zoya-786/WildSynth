@@ -103,16 +103,9 @@ def build_training_plan(
     base_train = dict(cfg.training.get("training", {}))
     augs = dict(base_train.pop("augmentations", {}))
 
-    dataset_yaml = cfg.project_root / exp_cfg["dataset_yaml"]
+    dataset_yaml = cfg.yolo_dir / Path(exp_cfg["dataset_yaml"]).name
     if not dataset_yaml.exists():
-        # Also allow outputs_root override path resolution under cfg.yolo_dir
-        alt_yaml = cfg.yolo_dir / Path(exp_cfg["dataset_yaml"]).name
-        if alt_yaml.exists():
-            dataset_yaml = alt_yaml
-        else:
-            raise FileNotFoundError(
-                f"Dataset YAML not found at {dataset_yaml} or {alt_yaml}. Run 'prepare-yolo' first."
-            )
+        raise FileNotFoundError(f"Dataset YAML not found at {dataset_yaml}. Run 'prepare-yolo' first.")
 
     out_dir = cfg.project_root / exp_cfg["output_dir"]
     if str(cfg.experiments_dir) != str(cfg.project_root / "experiments"):
@@ -243,6 +236,7 @@ def train_baseline(
     epochs_override: int | None = None,
     batch_override: int | None = None,
     device_override: str | None = None,
+    allow_provisional_illumination: bool = False,
 ) -> dict[str, Any]:
     """Execute or dry-run baseline YOLOv8n training and archive checkpoints & snapshots."""
     plan = build_training_plan(
@@ -258,13 +252,20 @@ def train_baseline(
     out_dir = Path(plan["output_dir"])
     ckpt_dir = Path(plan["checkpoint_dir"])
 
+    if not dry_run:
+        training_readiness(cfg, experiment_name, allow_provisional_illumination or smoke_test, smoke_test=smoke_test)
+    snapshot_name = "smoke_test_plan.json" if smoke_test else "training_plan_snapshot.json"
+    if resume:
+        previous = read_json(out_dir / snapshot_name)
+        if previous.get("dataset_fingerprint") != plan["dataset_fingerprint"]:
+            raise ValueError("Checkpoint dataset fingerprint differs from the current dataset.")
     if smoke_test:
         smoke_yaml = _create_smoke_dataset_yaml(cfg, Path(plan["dataset_yaml"]))
         plan["ultralytics_args"]["data"] = str(smoke_yaml.resolve())
         plan["dataset_yaml"] = str(smoke_yaml)
 
-    snapshot_name = "smoke_test_plan.json" if smoke_test else "training_plan_snapshot.json"
-    write_json(out_dir / snapshot_name, plan)
+    if not dry_run or not (out_dir / snapshot_name).exists():
+        write_json(out_dir / snapshot_name, plan)
 
     if dry_run:
         logger.info("Dry run complete for %s; snapshot written to %s", experiment_name, out_dir / snapshot_name)
@@ -293,7 +294,19 @@ def train_baseline(
     )
 
     model = YOLO(plan["model_source"])
+    observed_updates = 0
+
+    def count_update(optimizer, args, kwargs):
+        nonlocal observed_updates
+        observed_updates += 1
+
+    def attach_step_counter(trainer):
+        trainer.optimizer.register_step_post_hook(count_update)
+
+    model.add_callback("on_train_start", attach_step_counter)
     results = model.train(**plan["ultralytics_args"])
+    plan["training_budget"]["observed_optimizer_updates_this_session"] = observed_updates
+    plan["training_budget"]["resumed"] = resume
 
     run_dir = out_dir / plan["ultralytics_args"]["name"]
     weights_dir = run_dir / "weights"
@@ -318,8 +331,38 @@ def train_baseline(
         "run_dir": str(run_dir),
         "checkpoints": copied_weights,
         "training_budget": plan["training_budget"],
+        "dataset_fingerprint": plan["dataset_fingerprint"],
         "effective_ultralytics_args": effective_args,
         "results_dict": getattr(results, "results_dict", {}),
     }
     write_json(out_dir / ("smoke_summary.json" if smoke_test else "training_summary.json"), summary)
     return summary
+
+
+def training_readiness(
+    cfg: ProjectConfig, experiment_name: str, allow_provisional: bool = False, *, smoke_test: bool = False,
+) -> dict:
+    """Check prepared data, frozen paths and research readiness before GPU execution."""
+    from night_wildlife.datasets.yolo_builder import validate_yolo_dataset
+    from night_wildlife.preprocessing.illumination_model import split_fingerprint
+
+    validate_yolo_dataset(cfg)
+    build = read_json(cfg.yolo_dir / "build_fingerprint.json")
+    if build["split_fingerprint"] != split_fingerprint(cfg):
+        raise ValueError("Rebuild YOLO for the current frozen split.")
+    for manifest in (cfg.metadata_dir / "master_metadata.csv", cfg.splits_dir / "train_manifest.csv"):
+        versions = set(pd.read_csv(manifest, usecols=["classification_version"])["classification_version"])
+        if versions != {build["illumination_version"]}:
+            raise ValueError("Refresh frozen manifests with split and rebuild YOLO for the current illumination version.")
+    sources = build["night_train_sources"]
+    provisional = bool(sources.get("visual_rules", 0) or not build["test_subset_counts"].get("test_night_reviewed"))
+    if not build["split_counts"]["train"] or not build["split_counts"]["val"]:
+        raise ValueError("Training and validation require nonempty frozen manifests.")
+    if experiment_name == "baseline_B":
+        if not build["night_train_count"] or (not smoke_test and not build["night_test_count"]):
+            raise ValueError("Baseline B requires accepted night train and test images.")
+        if provisional and not allow_provisional:
+            raise ValueError("Baseline B requires reviewed/validated illumination and reviewed night test images, "
+                             "or pass --allow-provisional-illumination to acknowledge provisional data.")
+    return {"ready": True, "provisional_illumination": provisional, "night_train_sources": sources,
+            "dataset_fingerprint": build["build_fingerprint"]}

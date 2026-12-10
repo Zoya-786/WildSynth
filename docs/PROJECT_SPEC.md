@@ -4,7 +4,7 @@ This document captures the authoritative project specification for Phase 1 of th
 
 ## 1. Research Problem & Objective
 
-- **Problem**: Develop a deep learning-based framework to generate realistic synthetic wildlife images under night-time and low-light conditions using GANs or diffusion models, and integrate them with existing wildlife datasets to improve night-time camera-trap and infrared surveillance object detection.
+- **Problem**. Future deep learning generation should vary species, animal counts, positions, scale, backgrounds and lighting, including multi-animal scenes with corresponding species and box annotations. Phase 1 prepares scene and instance data to support those controls and comparable detector experiments.
 - **Primary Objective**: Experimentally establish whether synthetic night-time wildlife images improve object detection performance on unseen real night-time wildlife images.
 - **Phase 1 Scope**: Complete data inspection/EDA, preprocessing & cleaning, species mapping, illumination analysis, MegaDetector bounding box processing, instance mask inspection/association, location-based splitting, YOLO-compatible dataset preparation, GAN-ready day/night domain preparation, Real-only baseline (Experiment A), Real night-only baseline (Experiment B), baseline evaluation & comparison, local mock-data testing, NVIDIA execution scripts, and documentation.
 - **Out of Scope (Phase 1)**: GAN architecture, CycleGAN training, diffusion models, synthetic image generation, synthetic quality evaluation, hybrid real-synthetic detector training, synthetic augmentation experiments. The codebase must be designed so these can be integrated later without repeating preprocessing or modifying frozen evaluation splits.
@@ -52,7 +52,8 @@ Default 6-class baseline profile (contiguous YOLO IDs 0..5):
 
 - **Integrity**: File existence, extension, dimensions, Pillow `verify()`, full decode check (catching premature end of JPEG / truncated data), configurable handling (exclude/flag/optional copy repair without touching originals).
 - **Duplicates**: Image ID, filename, exact content hash (SHA256/MD5), optional perceptual near-duplicate check. Preserve sequence frames; prevent exact duplicates & sequences from crossing splits.
-- **Illumination**: Timestamp heuristic (`day`: 06-18, `night`: 20-05, `twilight`: else, `uncertain`: missing/invalid), grayscale brightness (`<30` extremely_dark, `<60` low_light, `<100` moderate, `>=100` bright), float RGB channel diff (threshold 5 for grayscale-like), illumination types (`day_normal`, `day_low_light`, `night_ir_like`, `night_rgb`, `twilight`, `uncertain`). Do not equate grayscale with verified IR.
+- **Illumination**. Extract cached visual features during integrity decoding. Infer day, night, twilight or uncertainty using provisional rules, human reviews and a visual-only Random Forest when reviewed data supports grouped validation. Preserve clocks for comparison. Store separate brightness, grayscale, IR-like, extreme low-light and artificial-light attributes with evidence, source, confidence type and version. See the [illumination methodology](ILLUMINATION_CLASSIFICATION.md).
+- **Illumination validation**. Freeze detector memberships before fitting and tuning. Use reviewed detector training images in camera-grouped development folds and use blind held-out reviews for auditing. Report raw and accepted predictions separately and preserve uncertain records.
 - **MegaDetector Pseudo-Labels**: Match by relative `train/<filename>`, filter animal (`"1"`), conf >= 0.70 (configurable), validate & clip `[x_min, y_min, w, h]`, convert to YOLO `[class_id, x_c, y_c, w, h]`. Support `conservative` (default for research quality: single-species unambiguous associations; multi-species/ambiguous flagged) and `permissive` modes. Negative images (category 0) rejected/flagged if animal det conf >= 0.20; configurable negative-to-positive ratio. Support file-based manual review import/export (`pseudo_label`, `reviewed`, `corrected`, `independently_verified`, `rejected`).
 - **Instance Masks**: Runtime inspection of `instance-masks/` naming convention and dimensions; safe association; pixel/instance analysis; optional mask-to-box comparison; missing masks do not block detection training.
 - **Splitting**: Deterministic group-based split (~70/15/15 train/val/test, seed 42) grouped by `location`, `sequence_id`, and `duplicate_group` (connected components merged if needed so zero leakage). Frozen split manifests, fingerprint, leakage audit.
@@ -60,8 +61,8 @@ Default 6-class baseline profile (contiguous YOLO IDs 0..5):
 
 ## 6. Baseline Training & Evaluation (Experiments A & B)
 
-- **Experiment A (Real-only baseline)**: All eligible real training images (day, night, twilight, accepted negatives).
-- **Experiment B (Real night-only baseline)**: Eligible real night-time training images + night-time negatives.
+- **Experiment A (Real-only baseline)**. All eligible real training images, including all illumination domains and accepted negatives.
+- **Experiment B (Real night-only baseline)**. Accepted real night training images and night negatives. Require readiness verification or an explicit provisional override.
 - Both start independently from pretrained `yolov8n.pt`, use identical class mapping, fixed validation set, fixed test set, comparable explicit optimizer config (`AdamW`, `lr0=0.001`, `epochs=50`, `imgsz=640`, `batch=16`, `workers=2`, `amp=true`, `seed=42`, `deterministic=true`, disabled unnecessary illumination/geometric augmentations).
 - Evaluation on fixed real night-time test set (primary) + complete, day, twilight, low-light, extremely dark, IR-like subsets. Metrics: Precision, Recall, F1, mAP@50, mAP@50:95, per-class AP/P/R, confusion matrix, PR curves, FP/FN, inference speed, support counts. Distinguish pseudo-label vs reviewed GT evaluation clearly.
 

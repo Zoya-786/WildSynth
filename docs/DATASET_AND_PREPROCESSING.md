@@ -34,16 +34,9 @@ Camera traps are motion-triggered wildlife cameras that capture burst sequences 
   - Sequence frames are kept (not deleted) but strictly isolated to the same split.
 - **Memory & Resumability (`run_preprocessing`)**: Processes records in chunks (default `2000`) with bounded `ThreadPoolExecutor` workers (`4`) and saves chunk CSV checkpoints under `data/processed/metadata/checkpoints/`.
 
-## 4. Day/Night & Pixel-Level Illumination Analysis
-- **Module**: [illumination.py](../src/night_wildlife/preprocessing/illumination.py)
-- **Timestamp heuristic (`classify_timestamp_condition`)**:
-  - `day`: `06:00 <= hour < 18:00`
-  - `night`: `hour >= 20:00` or `hour < 05:00`
-  - `twilight`: remaining valid hours (`05:00–06:00`, `18:00–20:00`)
-  - `uncertain`: missing or invalid timestamps
-- **Pixel statistics (`compute_pixel_quality_stats`)**: Computed on in-memory thumbnails (`max_side=256`): grayscale luminance mean/std/percentiles (`5,25,50,75,95`), contrast, dark-pixel ratio (`<40`), **float32** RGB channel difference (preventing uint8 overflow), HSV saturation, and Laplacian blur variance.
-- **Illumination categories (`classify_illumination`)**: `day_normal`, `day_low_light`, `night_ir_like` (night timestamp + RGB diff <= 5.0), `night_rgb`, `twilight`, `uncertain`.
-- **Limitation**: Timestamp heuristics can be affected by misconfigured camera clocks, and grayscale appearance (`night_ir_like`) is an appearance cue—not proof of true infrared sensor capture.
+## 4. Visual illumination
+
+Preprocessing computes thumbnail features during Pillow decoding and saves them to `visual-features-v1.csv`. Provisional rules infer visual illumination and preserve ambiguous images as uncertain. Camera-clock labels are retained for comparison. Manual review and camera-grouped Random Forest development are described in the [illumination methodology](ILLUMINATION_CLASSIFICATION.md).
 
 ## 5. MegaDetector Processing, Negatives & Instance Masks
 - **Modules**: [megadetector.py](../src/night_wildlife/annotations/megadetector.py), [masks.py](../src/night_wildlife/annotations/masks.py), [review.py](../src/night_wildlife/annotations/review.py)
@@ -59,10 +52,11 @@ Camera traps are motion-triggered wildlife cameras that capture burst sequences 
 
 ## 6. Leakage-Free Dataset Splitting
 - **Module**: [splitter.py](../src/night_wildlife/splitting/splitter.py)
-- **Algorithm**: Uses Union-Find (`_build_leakage_free_groups`) to merge images sharing `location`, `sequence_id`, `duplicate_group`, or `content_hash` into atomic connected components. Components are assigned deterministically (`seed=42`) to `train` (70%), `val` (15%), `test` (15%) by minimizing the change in total Sum of Squared Errors (SSE) across image counts, night counts, and per-class counts.
+- **Algorithm**: Uses Union-Find (`_build_leakage_free_groups`) to merge images sharing `location`, `sequence_id`, `duplicate_group`, or `content_hash` into atomic connected components. For a new split, components are assigned deterministically (`seed=42`) to `train` (70%), `val` (15%), `test` (15%) by minimizing the change in total Sum of Squared Errors (SSE) across image counts, night counts, and per-class counts.
 - **Verification**: `audit_split_leakage()` asserts zero overlap of `image_id`, `location`, `sequence_id`, `duplicate_group`, and `content_hash` across splits, writing `leakage_audit.json` and `split_fingerprint.json`.
 
 ## 7. YOLO & GAN-Ready Datasets
 - **Modules**: [yolo_builder.py](../src/night_wildlife/datasets/yolo_builder.py), [gan_builder.py](../src/night_wildlife/datasets/gan_builder.py)
-- **YOLO Builder**: Creates symlinks on Linux (copy fallback on Windows) under `data/processed/yolo/images/` and `.txt` labels under `labels/`, plus illumination manifests (`manifests/test_night.txt`, `test_day.txt`, `test_low_light.txt`, `test_extremely_dark.txt`, `test_ir_like.txt`) and `dataset_*.yaml` files without duplicating images. `validate_yolo_dataset()` checks links, coordinates, class IDs, and negative labels.
-- **GAN-Ready Builder**: Strictly reads `splits/train_manifest.csv` (asserting zero `val`/`test` rows) to populate `trainA` (day) and `trainB` (night), species-specific manifests, mask metadata, and `gan_domain_comparison.json` highlighting day/night species imbalance before Phase 2 GAN training.
+- **YOLO builder** creates image links and matched labels and writes all-real, accepted-night, provenance, appearance and species manifests. The validator checks files, split membership, Ultralytics label paths, class IDs, coordinates and empty labels. Illumination-specific manifests are archived by build fingerprint.
+- **Generation-ready builder** checks the three frozen partitions and sources all domains from `train_manifest.csv`. It exports accepted day/night domains, RGB and IR-like night subsets, extreme darkness, backgrounds, species manifests, box records, and mask references. These scene and instance records support future controls over species, counts, positions, scale, backgrounds and lighting.
+- **Freeze**. Run `split` after illumination changes to refresh manifests and coverage while preserving frozen image membership. New eligibility without a frozen image assignment is reported as outside the frozen detector set.

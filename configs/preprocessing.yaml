@@ -31,9 +31,36 @@ illumination:
     low_light_max: 60.0
     moderate_max: 100.0
   dark_pixel_threshold: 40
+  very_dark_pixel_threshold: 20
+  bright_pixel_threshold: 150
+  crop_margins: [0, 0, 0, 0] # Left, top, right, bottom as fractions of original dimensions
+  inspect_exif: true
   grayscale_channel_diff_threshold: 5.0
+  grayscale_min_pixel_ratio: 0.92
+  grayscale_max_mean_saturation: 0.12
   compute_blur_score: true
-  use_gps_solar_if_available: false
+  rules:
+    day_p25: 95
+    day_saturation: 0.08
+    spotlight_dark_ratio: 0.55
+    spotlight_p90: 105
+    spotlight_contrast: 90
+    spotlight_region_range: 40
+    mono_dark_ratio: 0.70
+    mono_min_contrast: 45
+    mono_region_range: 18
+  review:
+    max_samples: 750
+    seed: 42
+  classifier:
+    classes: [day, night, twilight]
+    folds: 3
+    min_per_class: 15
+    acceptance_threshold: 0.75
+    n_estimators: 200
+    min_samples_leaf: 2
+    workers: 2
+    seed: 42
 
 annotations:
   animal_category_id: "1"

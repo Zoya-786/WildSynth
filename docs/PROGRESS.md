@@ -1,36 +1,26 @@
-# Project Progress Tracker
+# Project progress
 
-## Current Status
-- **Active Batch**: All Phase 1 Batches (1–5) Complete
-- **Overall Phase**: Phase 1 — Ready for GitHub push and NVIDIA server execution
+## Current status
 
-## Completed Batches
-- **Batch 1: Data foundation** — Completed and unit-tested.
-- **Batch 2: Annotation processing and splitting** — Completed and unit-tested.
-- **Batch 3: Model-ready dataset preparation** — Completed and end-to-end tested.
-- **Batch 4: Baseline training and evaluation** — Completed and CPU-tested (dry-run & reporting).
-- **Batch 5: Final verification and handover** — Completed (scripts normalized to LF, docs written, 17/17 tests passing).
+The visual-first Phase 1 revision is implemented and CPU-tested on Windows. The branch is `new-pipeline`. The first real-data run, manual reviews, classifier assessment on real images, and both B200 detector experiments are pending.
 
-## Completed Functionality
-- Configurations: `configs/dataset.yaml`, `classes.yaml`, `preprocessing.yaml`, `splitting.yaml`, `training.yaml`, `experiments/baseline_A.yaml`, `experiments/baseline_B.yaml`.
-- Source package (`src/night_wildlife/`): `cli.py`, `common/`, `inspection/`, `preprocessing/`, `annotations/`, `splitting/`, `datasets/`, `training/`, `evaluation/`.
-- NVIDIA Bash scripts (`scripts/`): `verify_environment.sh`, `setup_nvidia.sh`, `run_preprocessing.sh`, `run_dataset_preparation.sh`, `run_smoke_test.sh`, `run_baseline_A.sh`, `run_baseline_B.sh`, `run_evaluation.sh`, `run_pipeline.sh`.
-- Documentation: `README.md`, `AGENTS.md`, `docs/PROJECT_SPEC.md`, `docs/PROGRESS.md`, `docs/NVIDIA_SETUP.md`, `docs/DATASET_AND_PREPROCESSING.md`, `docs/TRAINING_AND_EVALUATION.md`, `docs/TROUBLESHOOTING.md`.
-- Tests (`tests/`): `fixtures/mock_iwildcam.py`, `test_metadata.py`, `test_integrity.py`, `test_illumination.py`, `test_annotations.py`, `test_splitting.py`, `test_datasets.py`, `test_pipeline.py`, `test_training_eval.py`.
+## Audit and completed batches
 
-## Pending Functionality (Phase 2 — Out of Scope for Phase 1)
-- GAN / CycleGAN / diffusion training, synthetic image generation, synthetic quality evaluation, and hybrid detector training.
+1. **Foundation**. The old preprocessing pipeline assigned `is_night` and `illumination_type` from fixed clock hours. Splitting balanced those labels, YOLO used them for subsets, and generation-ready domains used the single descriptive type. EDA, annotation reviews and mask reports also consumed the fields. The revised extraction stores visual features and independent attributes in the master manifest, runs alongside Pillow decoding, and resumes from feature-keyed checkpoints. The root experiment ignore rule now exposes both baseline YAMLs to Git.
+2. **Illumination**. Added provisional visual rules with abstention, optional EXIF inspection, camera and sequence comparison reports, assisted and blind review packages, validated review imports, and a visual-only Random Forest with grouped development validation. The model records uncalibrated vote coverage and error. Only reviewed detector training images qualify for fitting.
+3. **Integration**. Illumination refreshes preserve box, mask and eligibility fields. Archived annotation and split reuse support versioned migration. Frozen image memberships are fingerprinted and checked for camera, sequence and duplicate leakage. YOLO reports reviewed and inferred night subsets separately and checks image-to-label resolution. Uncertain images can remain in all-real YOLO but are excluded from accepted night and generation domains. Generation-ready manifests use the detector training split. Baseline B checks readiness or requires explicit acknowledgement of provisional labels. Evaluation records illumination and box provenance separately.
+4. **Verification**. Replaced tests that accepted night timestamps or grayscale alone as ground truth. The revised fixtures check timestamps independently of visual decisions, manual precedence, grouped validation, abstention, archive migration, dataset membership and annotation preservation. Updated the specification, local guidance and NVIDIA runbook.
 
-## Tests Executed & Results
-- `python -m compileall -q src tests`: **Exit code 0**
-- `python -m night_wildlife --help`: **Exit code 0**
-- `python -m unittest discover -s tests -v`: **17 passed, 0 failed** (CPU mock fixtures).
+## Local verification
 
-## Remaining Items Requiring NVIDIA Server Verification
-- Full 201,399-image preprocessing & EDA (`ijson` streaming + `matplotlib` plots).
-- Runtime inspection of `instance-masks/` filename convention and `gps_locations.json` schema.
-- Linux symlink creation inside `data/processed/yolo/` and `data/processed/gan_ready/`.
-- 1-epoch YOLOv8n GPU smoke test, 50-epoch `baseline_A` & `baseline_B` training, and GPU evaluation on B200.
+- Baseline suite before edits with `PYTHONPATH=src`: 17 passed.
+- Revised suite with `python -B -m unittest discover -s tests -v`: 22 passed, including the end-to-end CLI workflow and grouped Random Forest fixture tests.
+- All 42 Python source and test files parsed successfully. The module CLI help loaded and listed the implemented commands.
+- Git confirmed both baseline configurations are trackable. Generated images, data, reports, checkpoint/model files, logs and credentials remain ignored.
+- Local matplotlib was unavailable. Report CSV, JSON and contact sheets were exercised by the mock pipeline. Plot rendering remains to be verified in the NVIDIA environment.
 
-## Exact Next Task
-Push repository to GitHub from Windows, clone on NVIDIA at `/home/labuser-AI-2/night-wildlife-full`, activate `/home/labuser-AI-2/wildlife_project/.venv`, and run `bash scripts/setup_nvidia.sh`.
+## Exact next task
+
+Review and commit the code on `new-pipeline`, including both baseline experiment YAMLs. On NVIDIA, use the versioned run root in the [execution guide](NVIDIA_SETUP.md). Preprocess the complete annotated dataset, preserve any archived detection annotations and detector splits, and export assisted training and blind test review packages. Complete the reviews before fitting and auditing the illumination classifier. Record real-data class coverage, EXIF availability, actual mask naming, Linux symlinks and the B200 smoke test before running the baselines.
+
+Phase 2 synthetic generation, generator training and hybrid detector experiments remain outside this implementation.

@@ -13,6 +13,7 @@ from PIL import Image, ImageDraw
 
 from night_wildlife.common.config import ProjectConfig
 from night_wildlife.common.io_utils import ensure_dir, read_json, write_json
+from night_wildlife.datasets.yolo_builder import yolo_label_path
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +31,7 @@ def inspect_test_ground_truth_provenance(cfg: ProjectConfig) -> dict[str, Any]:
         return {"gt_provenance": "unknown", "counts": {}}
     df = pd.read_csv(test_csv, dtype={"image_id": str})
     counts = df["annotation_review_status"].fillna("unknown").value_counts().to_dict()
-    verified_statuses = {"reviewed", "corrected", "independently_verified"}
+    verified_statuses = {"independently_verified"}
     all_verified = all(k in verified_statuses for k in counts.keys()) if counts else False
     any_verified = any(k in verified_statuses for k in counts.keys())
 
@@ -38,6 +39,8 @@ def inspect_test_ground_truth_provenance(cfg: ProjectConfig) -> dict[str, Any]:
         label = "independently_verified"
     elif any_verified:
         label = "mixed_pseudo_and_verified"
+    elif any(k in {"reviewed", "corrected"} for k in counts):
+        label = "provisional_with_reviewed_or_corrected_boxes"
     else:
         label = "provisional_pseudo_label"
     return {"gt_provenance": label, "review_status_counts": counts}
@@ -62,7 +65,7 @@ def summarize_subset_support(
     total_boxes = 0
 
     for img_p in img_paths:
-        lbl_p = img_p.parent.parent.parent / "labels" / img_p.parent.name / f"{img_p.stem}.txt"
+        lbl_p = yolo_label_path(img_p)
         if not lbl_p.exists():
             continue
         lines = [ln.strip() for ln in lbl_p.read_text(encoding="utf-8").splitlines() if ln.strip()]
@@ -105,7 +108,7 @@ def evaluate_experiment(
     cfg: ProjectConfig,
     experiment_name: str,
     weights_path: Path | None = None,
-    subsets: tuple[str, ...] = ("night", "all", "day", "twilight", "low_light", "extremely_dark", "ir_like"),
+    subsets: tuple[str, ...] | None = None,
     device: str | None = None,
 ) -> dict[str, Any]:
     """Evaluate a trained baseline detector across all configured test subsets."""
@@ -129,6 +132,11 @@ def evaluate_experiment(
     gt_prov = inspect_test_ground_truth_provenance(cfg)
     model = YOLO(str(resolved_weights))
 
+    if subsets is None:
+        subsets = ("night", "all", *sorted(
+            path.stem.removeprefix("dataset_eval_") for path in cfg.yolo_dir.glob("dataset_eval_*.yaml")
+            if path.stem not in {"dataset_eval_night", "dataset_eval_all"}
+        ))
     subset_results: dict[str, Any] = {}
     for sub_name in subsets:
         sub_yaml = cfg.yolo_dir / f"dataset_eval_{sub_name}.yaml"
@@ -224,6 +232,11 @@ def evaluate_experiment(
         subset_results[sub_name] = {
             "status": "evaluated",
             "gt_provenance": gt_prov["gt_provenance"],
+            "illumination_provenance": {
+                "night_reviewed": "blind_human_review",
+                "night_inferred": "automatic",
+                "night": "accepted_reviewed_and_inferred",
+            }.get(sub_name, "see_frozen_test_manifest"),
             "num_images": support["num_images"],
             "num_boxes": support["num_boxes"],
             "precision": round(mp, 4),
@@ -347,6 +360,8 @@ def build_comparison_reports(
                 "train_images": budget.get("num_train_images"),
                 "epochs": budget.get("epochs"),
                 "total_steps": budget.get("total_optimization_steps"),
+                "observed_optimizer_updates_this_session": budget.get("observed_optimizer_updates_this_session"),
+                "training_resumed": budget.get("resumed"),
                 "night_mAP50": primary.get("mAP50"),
                 "night_mAP50_95": primary.get("mAP50_95"),
                 "night_precision": primary.get("precision"),
@@ -454,6 +469,11 @@ def run_evaluation(
 ) -> dict[str, Any]:
     """Evaluate selected baseline experiments and produce comparison tables/charts."""
     reports: dict[str, dict[str, Any]] = {}
+    fingerprint = read_json(cfg.yolo_dir / "build_fingerprint.json")["build_fingerprint"]
+    for exp_name in experiments:
+        summary = read_json(cfg.experiments_dir / exp_name / "training_summary.json")
+        if summary.get("dataset_fingerprint") != fingerprint:
+            raise ValueError(f"{exp_name} was trained using a different dataset build.")
     for exp_name in experiments:
         reports[exp_name] = evaluate_experiment(cfg, exp_name, device=device)
     return build_comparison_reports(cfg, reports)

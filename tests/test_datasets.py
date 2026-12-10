@@ -58,6 +58,14 @@ class TestDatasets(unittest.TestCase):
         found_neg = [p for p in (neg_lbl, val_neg_lbl, test_neg_lbl) if p.exists()]
         self.assertEqual(len(found_neg), 1)
         self.assertEqual(found_neg[0].read_text(encoding="utf-8").strip(), "")
+        yolo = self.cfg.yolo_dir / "manifests"
+        for part in ("train", "val", "test"):
+            source = pd.read_csv(self.cfg.splits_dir / f"{part}_manifest.csv")
+            uncertain = set(source.loc[source["final_illumination_domain"].eq("uncertain"), "filename"])
+            accepted = {Path(line).name for line in (yolo / f"{part}_night.txt").read_text().splitlines()}
+            self.assertTrue(uncertain.isdisjoint(accepted))
+        self.assertTrue((yolo / "test_night_reviewed.txt").is_file())
+        self.assertTrue((yolo / "test_night_inferred.txt").is_file())
 
         # Verify validation catches tampering (e.g., invalid class ID)
         lbl_files = list((self.cfg.yolo_dir / "labels" / "train").glob("*.txt"))

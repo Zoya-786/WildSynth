@@ -194,7 +194,7 @@ def load_project_config(
         dataset_cfg.setdefault("dataset", {})["raw_root"] = str(data_root_override)
 
     if outputs_root_override is not None:
-        out_base = Path(outputs_root_override)
+        out_base = Path(outputs_root_override).resolve()
         dataset_cfg["outputs"] = {
             "processed_dir": str(out_base / "data" / "processed"),
             "metadata_dir": str(out_base / "data" / "processed" / "metadata"),

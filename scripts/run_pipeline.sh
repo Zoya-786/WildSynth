@@ -17,6 +17,7 @@ bash "${SCRIPT_DIR}/run_dataset_preparation.sh"
 
 if [ "${WITH_TRAINING}" = true ]; then
     echo "=== Explicit Training & Evaluation Requested ==="
+    python -m night_wildlife training-readiness --experiment baseline_B
     bash "${SCRIPT_DIR}/run_smoke_test.sh" baseline_A
     bash "${SCRIPT_DIR}/run_baseline_A.sh"
     bash "${SCRIPT_DIR}/run_baseline_B.sh"

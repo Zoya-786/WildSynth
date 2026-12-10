@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from night_wildlife.common.config import ProjectConfig, compute_dict_fingerprint
-from night_wildlife.common.io_utils import ensure_dir, write_json
+from night_wildlife.common.io_utils import ensure_dir, read_json, write_json
 
 logger = logging.getLogger(__name__)
 
@@ -37,13 +37,10 @@ def _build_leakage_free_groups(df: pd.DataFrame, split_cfg: dict[str, Any]) -> l
             parent[rb] = ra
 
     grouping = split_cfg.get("grouping", {})
-    key_cols: list[str] = [str(grouping.get("primary_key", "location"))]
-    if grouping.get("enforce_sequence_isolation", True):
-        key_cols.append("sequence_id")
-    if grouping.get("enforce_duplicate_isolation", True):
-        key_cols.extend(["duplicate_group", "content_hash"])
-    if grouping.get("enforce_near_duplicate_isolation", False):
-        key_cols.append("near_duplicate_group")
+    key_cols = list(dict.fromkeys([
+        str(grouping.get("primary_key", "location")), "location", "sequence_id",
+        "duplicate_group", "content_hash", "near_duplicate_group",
+    ]))
 
     for col in key_cols:
         if col not in df.columns:
@@ -74,7 +71,7 @@ def _build_leakage_free_groups(df: pd.DataFrame, split_cfg: dict[str, Any]) -> l
     return list(comps.values())
 
 
-def run_splitting(cfg: ProjectConfig) -> dict[str, Any]:
+def run_splitting(cfg: ProjectConfig, reuse_from: Path | None = None) -> dict[str, Any]:
     """Create frozen, leakage-audited train/val/test splits from eligible images."""
     eligible_csv = cfg.metadata_dir / "eligible_images.csv"
     master_csv = cfg.metadata_dir / "master_metadata.csv"
@@ -93,7 +90,46 @@ def run_splitting(cfg: ProjectConfig) -> dict[str, Any]:
     split_names = ("train", "val", "test")
     target_fracs = {s: float(ratios[s]) for s in split_names}
 
-    groups = _build_leakage_free_groups(df, split_cfg)
+    splits_dir = ensure_dir(cfg.splits_dir)
+    frozen_dir = splits_dir if reuse_from is None else reuse_from
+    if reuse_from is not None and (splits_dir / "split_fingerprint.json").exists():
+        raise ValueError("This output root already has frozen splits. Refresh with split alone.")
+    split_files = [frozen_dir / f"{name}_manifest.csv" for name in split_names]
+    fingerprint_file = frozen_dir / "split_fingerprint.json"
+    frozen = fingerprint_file.exists()
+    if reuse_from is not None and not frozen:
+        raise ValueError(f"No frozen split fingerprint in {reuse_from}")
+    if frozen != all(path.exists() for path in split_files) or (not frozen and any(path.exists() for path in split_files)):
+        raise ValueError("Incomplete frozen split artifacts. Restore them before continuing.")
+    if frozen:
+        previous = pd.concat(
+            [pd.read_csv(path, dtype={"image_id": str, "location": str, "sequence_id": str})
+             .assign(split=name) for name, path in zip(split_names, split_files)],
+            ignore_index=True,
+        )
+        if not previous["image_id"].is_unique or not set(previous["image_id"]).issubset(df["image_id"]):
+            raise ValueError("Current eligibility is missing frozen images or the frozen IDs are duplicated.")
+        verify_frozen_membership(frozen_dir, previous)
+        df = previous[["image_id", "split"]].merge(
+            df.drop(columns=["split"], errors="ignore"), on="image_id", validate="one_to_one",
+        )
+        if master_csv.exists():
+            master = pd.read_csv(master_csv, dtype={"image_id": str, "location": str, "sequence_id": str})
+            assignments = dict(zip(df["image_id"], df["split"]))
+            partitions = master["image_id"].map(assignments).fillna("").tolist()
+            if any(len({partitions[i] for i in component if partitions[i]}) > 1
+                   for component in _build_leakage_free_groups(master, split_cfg)):
+                raise ValueError("Frozen splits overlap through connected camera, sequence or duplicate groups.")
+        groups = []
+    elif master_csv.exists():
+        master = pd.read_csv(master_csv, dtype={"image_id": str, "location": str, "sequence_id": str})
+        positions = {key: index for index, key in enumerate(df["image_id"])}
+        master_ids = master["image_id"].tolist()
+        groups = [[positions[master_ids[i]] for i in component if master_ids[i] in positions]
+                  for component in _build_leakage_free_groups(master, split_cfg)]
+        groups = [component for component in groups if component]
+    else:
+        groups = _build_leakage_free_groups(df, split_cfg)
     rng = np.random.default_rng(seed)
 
     # Summarize each connected component for balanced greedy assignment
@@ -174,11 +210,29 @@ def run_splitting(cfg: ProjectConfig) -> dict[str, Any]:
     for s, idxs in assigned_indices.items():
         for idx in idxs:
             split_col[idx] = s
-    df["split"] = split_col
+    if frozen:
+        cur_images = {name: int((df["split"] == name).sum()) for name in split_names}
+        cur_night = {name: int(df.loc[df["split"] == name, "is_night"].eq(True).sum()) for name in split_names}
+    else:
+        df["split"] = split_col
 
-    splits_dir = ensure_dir(cfg.splits_dir)
+    leakage_audit = audit_split_leakage(df)
+    if not leakage_audit["leakage_free"]:
+        raise RuntimeError(f"Split leakage detected: {leakage_audit}")
+    if frozen:
+        prior_versions = previous.get("classification_version", pd.Series(["timestamp-legacy"]))
+        version = str(prior_versions.iloc[0])
+        if "classification_version" in df and not df["classification_version"].eq(version).all():
+            archive = ensure_dir(splits_dir / "illumination_versions" / version)
+            for name in split_names:
+                target = archive / f"{name}_manifest.csv"
+                if not target.exists():
+                    previous[previous["split"] == name].to_csv(target, index=False)
     for s in split_names:
-        df[df["split"] == s].to_csv(splits_dir / f"{s}_manifest.csv", index=False)
+        target = splits_dir / f"{s}_manifest.csv"
+        temporary = target.with_suffix(".tmp")
+        df[df["split"] == s].to_csv(temporary, index=False)
+        temporary.replace(target)
 
     assign_df = df[["image_id", "filename", "location", "sequence_id", "duplicate_group", "mapped_class_id", "mapped_species_name", "illumination_type", "is_night", "eligibility_status", "split"]]
     assign_df.to_csv(splits_dir / "split_assignments.csv", index=False)
@@ -215,10 +269,9 @@ def run_splitting(cfg: ProjectConfig) -> dict[str, Any]:
     )
     illum_rep.to_csv(splits_dir / "illumination_distribution_report.csv", index=False)
 
-    leakage_audit = audit_split_leakage(df)
     coverage_report = check_split_coverage(df, split_cfg, all_classes)
 
-    split_fingerprint = compute_dict_fingerprint(
+    split_fingerprint = read_json(fingerprint_file)["split_fingerprint"] if frozen else compute_dict_fingerprint(
         {
             "seed": seed,
             "splitting_config": split_cfg,
@@ -233,6 +286,7 @@ def run_splitting(cfg: ProjectConfig) -> dict[str, Any]:
         splits_dir / "split_fingerprint.json",
         {
             "split_fingerprint": split_fingerprint,
+            "membership_fingerprint": membership_fingerprint(df),
             "counts": cur_images,
             "night_counts": cur_night,
             "coverage_report": coverage_report,
@@ -254,10 +308,31 @@ def run_splitting(cfg: ProjectConfig) -> dict[str, Any]:
     }
 
 
+def membership_fingerprint(frame: pd.DataFrame) -> str:
+    return compute_dict_fingerprint({"members": sorted(zip(frame["image_id"], frame["split"]))})
+
+
+def verify_frozen_membership(directory: Path, frame: pd.DataFrame) -> None:
+    """Check immutable IDs against the recorded fingerprint when it is available."""
+    snapshot = read_json(directory / "split_fingerprint.json")
+    expected = snapshot.get("membership_fingerprint")
+    if expected and expected != membership_fingerprint(frame):
+        raise ValueError("Frozen split membership differs from the recorded fingerprint.")
+    legacy_config = directory / "split_config.json"
+    if expected is None and legacy_config.is_file():
+        config = read_json(legacy_config)
+        legacy = compute_dict_fingerprint({
+            "seed": int(config.get("seed", 42)), "splitting_config": config,
+            "assignments": sorted(zip(frame["image_id"], frame["split"])),
+        })
+        if legacy != snapshot["split_fingerprint"]:
+            raise ValueError("Legacy frozen split membership differs from the recorded fingerprint.")
+
+
 def audit_split_leakage(df: pd.DataFrame) -> dict[str, Any]:
     """Verify zero overlap across splits for image_id, location, sequence_id, duplicate_group, content_hash."""
     splits = ("train", "val", "test")
-    cols = ["image_id", "location", "sequence_id", "duplicate_group", "content_hash"]
+    cols = ["image_id", "location", "sequence_id", "duplicate_group", "content_hash", "near_duplicate_group"]
     overlaps: dict[str, dict[str, list[str]]] = {}
     leakage_free = True
 
@@ -306,5 +381,7 @@ def check_split_coverage(
             cnt = int((sub["mapped_class_id"] == c).sum())
             if cnt < min_per_split[s]:
                 warnings_list.append(f"{s}:class_{c}<{min_per_split[s]} (actual={cnt})")
+            if s in {"val", "test"} and not ((sub["mapped_class_id"] == c) & sub["is_night"].eq(True)).any():
+                warnings_list.append(f"{s}:class_{c}:no_accepted_night_images")
 
     return {"all_requirements_met": len(warnings_list) == 0, "limitations": warnings_list}

@@ -30,6 +30,9 @@ Build a modular, reproducible Python codebase for night-time wildlife object det
 6. Never assume grayscale appearance proves infrared capture.
 7. Never silently merge distinct species (e.g. jaguar != leopard) or silently drop rare species from master metadata.
 8. Never fabricate metrics or claim local mock tests prove full-dataset / GPU results.
+9. Treat illumination as a visual domain with an explicit uncertain state. Preserve clocks for comparison and keep annotation provenance separate for illumination and object boxes.
+10. Fit and tune illumination models on reviewed detector training cameras only. Group development folds by camera and connected duplicates and sequences. Keep held-out reviews blind and use them for audit only.
+11. Preserve frozen detector membership and version illumination changes. Keep uncertain images out of accepted night and generation domains.
 
 ## Coding & Testing Conventions
 - Python package under `src/night_wildlife/` with CLI entry point `python -m night_wildlife <command>`.

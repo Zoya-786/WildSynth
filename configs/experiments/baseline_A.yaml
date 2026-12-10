@@ -1,0 +1,6 @@
+experiment_name: baseline_A_real_all
+description: "Experiment A: Real-only baseline YOLOv8n trained on all eligible real training images (day, night, twilight, accepted negatives)."
+dataset_variant: all_illumination
+dataset_yaml: data/processed/yolo/dataset_all.yaml
+output_dir: experiments/baseline_A
+checkpoint_dir: checkpoints/baseline_A

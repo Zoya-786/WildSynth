@@ -42,6 +42,13 @@ def link_or_copy_file(src: Path, dst: Path, mode: str = "auto") -> str:
     raise ValueError(f"Invalid link_mode '{mode}'. Expected 'auto', 'symlink', or 'copy'.")
 
 
+def yolo_label_path(image: Path) -> Path:
+    """Mirror Ultralytics' replacement of the last images path component."""
+    parts = list(image.parts)
+    parts[len(parts) - 1 - parts[::-1].index("images")] = "labels"
+    return Path(*parts).with_suffix(".txt")
+
+
 def build_yolo_dataset(cfg: ProjectConfig, force_rebuild: bool = False) -> dict[str, Any]:
     """Generate YOLO images, labels, illumination manifests, and dataset YAML configs."""
     splits_dir = cfg.splits_dir
@@ -60,6 +67,18 @@ def build_yolo_dataset(cfg: ProjectConfig, force_rebuild: bool = False) -> dict[
     link_mode = str(yolo_cfg.get("link_mode", "auto"))
     include_negatives = bool(yolo_cfg.get("include_negatives", True))
     overwrite_flag = bool(yolo_cfg.get("overwrite_existing", False)) or force_rebuild
+    identity = {"image_id": str, "location": str, "sequence_id": str}
+    split_records = {name: pd.read_csv(splits_dir / f"{name}_manifest.csv", dtype=identity)
+                     for name in ("train", "val", "test")}
+    from night_wildlife.splitting.splitter import audit_split_leakage, verify_frozen_membership
+
+    combined = pd.concat(split_records.values(), ignore_index=True)
+    verify_frozen_membership(splits_dir, combined)
+    if not combined["image_id"].is_unique or not audit_split_leakage(combined)["leakage_free"]:
+        raise ValueError("Frozen YOLO input contains duplicate IDs or cross-split leakage.")
+    version = sorted(combined["classification_version"].dropna().unique())
+    if len(version) != 1:
+        raise ValueError("Expected one visual illumination classification version across splits.")
 
     build_fingerprint = compute_dict_fingerprint(
         {
@@ -67,6 +86,10 @@ def build_yolo_dataset(cfg: ProjectConfig, force_rebuild: bool = False) -> dict[
             "yolo_classes": species_map_data["yolo_classes"],
             "include_negatives": include_negatives,
             "version_tag": yolo_cfg.get("version_tag", "v1"),
+            "illumination_version": version[0],
+            "illumination": combined[["image_id", "final_illumination_domain", "illumination_type",
+                                      "illumination_source", "ir_like", "extreme_low_light"]].to_csv(index=False),
+            "annotations": obj_df.to_csv(index=False),
         }
     )
 
@@ -95,11 +118,10 @@ def build_yolo_dataset(cfg: ProjectConfig, force_rebuild: bool = False) -> dict[
             )
 
     manifests_dir = yolo_dir / "manifests"
-    split_records: dict[str, pd.DataFrame] = {}
     link_methods: dict[str, int] = {"symlink": 0, "copy": 0}
 
     for split_name in ("train", "val", "test"):
-        df = pd.read_csv(splits_dir / f"{split_name}_manifest.csv", dtype={"image_id": str})
+        df = split_records[split_name]
         if not include_negatives:
             df = df[df["eligibility_status"] == "eligible_positive"].copy()
 
@@ -135,20 +157,35 @@ def build_yolo_dataset(cfg: ProjectConfig, force_rebuild: bool = False) -> dict[
         (manifests_dir / f"{split_name}_all.txt").write_text(
             "\n".join(built_img_paths), encoding="utf-8"
         )
-        night_paths = df[df["is_night"].astype(bool)]["yolo_image_path"].tolist()
+        night_paths = df.loc[df["final_illumination_domain"] == "night", "yolo_image_path"].tolist()
         (manifests_dir / f"{split_name}_night.txt").write_text(
             "\n".join(night_paths), encoding="utf-8"
         )
 
     # Generate test illumination-specific manifests without copying files
     test_df = split_records["test"]
+    domain = test_df["final_illumination_domain"]
+    night = domain.eq("night")
+    reviewed = test_df["illumination_source"].eq("manual_review")
+    ir = test_df["ir_like"].eq(True)
     subset_filters = {
-        "test_day": test_df["illumination_type"].isin(["day_normal", "day_low_light"]),
-        "test_twilight": test_df["illumination_type"] == "twilight",
+        "test_day": domain.eq("day"),
+        "test_twilight": domain.eq("twilight"),
+        "test_uncertain": domain.eq("uncertain"),
+        "test_night_reviewed": night & reviewed,
+        "test_night_inferred": night & ~reviewed,
+        "test_night_rgb": night & ~ir,
+        "test_night_extreme_low_light": night & test_df["extreme_low_light"].eq(True),
         "test_low_light": test_df["brightness_level"] == "low_light",
         "test_extremely_dark": test_df["brightness_level"] == "extremely_dark",
-        "test_ir_like": test_df["illumination_type"] == "night_ir_like",
+        "test_ir_like": night & ir,
     }
+    for class_id in species_map_data["yolo_classes"]:
+        if obj_df.empty:
+            subset_filters[f"test_species_{class_id}"] = test_df["image_id"].isin([])
+        else:
+            ids = obj_df.loc[obj_df["class_id"].eq(int(class_id)), "image_id"]
+            subset_filters[f"test_species_{class_id}"] = test_df["image_id"].isin(ids)
     subset_counts: dict[str, int] = {}
     for name, mask in subset_filters.items():
         paths = test_df[mask]["yolo_image_path"].tolist()
@@ -188,11 +225,7 @@ def build_yolo_dataset(cfg: ProjectConfig, force_rebuild: bool = False) -> dict[
     eval_subsets = {
         "all": "manifests/test_all.txt",
         "night": "manifests/test_night.txt",
-        "day": "manifests/test_day.txt",
-        "twilight": "manifests/test_twilight.txt",
-        "low_light": "manifests/test_low_light.txt",
-        "extremely_dark": "manifests/test_extremely_dark.txt",
-        "ir_like": "manifests/test_ir_like.txt",
+        **{name.removeprefix("test_"): f"manifests/{name}.txt" for name in subset_counts},
     }
     for s_name, s_ref in eval_subsets.items():
         _write_yolo_yaml(
@@ -204,6 +237,9 @@ def build_yolo_dataset(cfg: ProjectConfig, force_rebuild: bool = False) -> dict[
             names=names_dict,
         )
 
+    night_train = split_records["train"].loc[lambda data: data["final_illumination_domain"].eq("night")]
+    archive = ensure_dir(yolo_dir / "illumination_versions" / build_fingerprint[:20])
+    shutil.copytree(manifests_dir, archive / "manifests", dirs_exist_ok=True)
     build_info = {
         "build_fingerprint": build_fingerprint,
         "split_fingerprint": split_fp_data["split_fingerprint"],
@@ -211,12 +247,16 @@ def build_yolo_dataset(cfg: ProjectConfig, force_rebuild: bool = False) -> dict[
         "names": names_dict,
         "link_methods": link_methods,
         "split_counts": {k: len(v) for k, v in split_records.items()},
-        "night_train_count": int(split_records["train"]["is_night"].astype(bool).sum()),
+        "illumination_version": version[0],
+        "night_train_count": len(night_train),
+        "night_train_sources": night_train["illumination_source"].value_counts().to_dict(),
+        "night_test_count": int(night.sum()),
+        "manifest_snapshot": str(archive),
         "test_subset_counts": subset_counts,
     }
-    write_json(fp_file, build_info)
     validation = validate_yolo_dataset(cfg)
     build_info["validation"] = validation
+    write_json(fp_file, build_info)
     write_json(cfg.reports_dir / "yolo_dataset_summary.json", build_info)
     return build_info
 
@@ -249,12 +289,20 @@ def validate_yolo_dataset(cfg: ProjectConfig) -> dict[str, Any]:
     errors: list[str] = []
     stats: dict[str, Any] = {}
 
+    expected_by_split = {}
+    expected_night = {}
     for split_name in ("train", "val", "test"):
         manifest_df = pd.read_csv(cfg.splits_dir / f"{split_name}_manifest.csv", dtype={"image_id": str})
+        if not cfg.splitting.get("yolo", {}).get("include_negatives", True):
+            manifest_df = manifest_df[manifest_df["eligibility_status"] == "eligible_positive"]
         expected_stems = {Path(str(fn)).stem: str(elig) for fn, elig in zip(manifest_df["filename"], manifest_df["eligibility_status"])}
 
         img_dir = yolo_dir / "images" / split_name
         lbl_dir = yolo_dir / "labels" / split_name
+        expected_by_split[split_name] = {img_dir / name for name in manifest_df["filename"]}
+        expected_night[split_name] = {
+            img_dir / name for name in manifest_df.loc[manifest_df["final_illumination_domain"].eq("night"), "filename"]
+        }
 
         img_files = [p for p in img_dir.iterdir()] if img_dir.exists() else []
         lbl_files = [p for p in lbl_dir.iterdir() if p.suffix == ".txt"] if lbl_dir.exists() else []
@@ -269,6 +317,8 @@ def validate_yolo_dataset(cfg: ProjectConfig) -> dict[str, Any]:
         missing_lbls = sorted(img_stems - lbl_stems)
         extra_lbls = sorted(lbl_stems - img_stems)
         stale_imgs = sorted(img_stems - set(expected_stems.keys()))
+        if len(expected_stems) != len(manifest_df) or set(img_files) != expected_by_split[split_name]:
+            errors.append(f"frozen_membership_mismatch:{split_name}")
         if missing_lbls:
             errors.append(f"missing_labels:{split_name}:{len(missing_lbls)}")
         if extra_lbls:
@@ -285,6 +335,8 @@ def validate_yolo_dataset(cfg: ProjectConfig) -> dict[str, Any]:
                 errors.append(f"non_empty_negative_label:{split_name}:{lbl_path.name}")
             if not lines:
                 empty_label_count += 1
+                if elig_state == "eligible_positive":
+                    errors.append(f"empty_positive_label:{split_name}:{lbl_path.name}")
             for ln in lines:
                 parts = ln.split()
                 if len(parts) != 5:
@@ -313,10 +365,25 @@ def validate_yolo_dataset(cfg: ProjectConfig) -> dict[str, Any]:
 
     # Verify manifest files resolve to existing image/label pairs
     for mf in (yolo_dir / "manifests").glob("*.txt"):
-        for line in [ln.strip() for ln in mf.read_text(encoding="utf-8").splitlines() if ln.strip()]:
+        manifest_split = mf.stem.split("_", 1)[0]
+        lines = [ln.strip() for ln in mf.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        expected = ({f"{name}_all": paths for name, paths in expected_by_split.items()}
+                    | {f"{name}_night": paths for name, paths in expected_night.items()}).get(mf.stem)
+        if expected is not None and (set(map(Path, lines)) != expected or len(lines) != len(expected)):
+            errors.append(f"manifest_membership_mismatch:{mf.name}")
+        for line in lines:
             p = Path(line)
             if not p.exists():
                 errors.append(f"manifest_missing_image:{mf.name}:{line}")
+                continue
+            if manifest_split in expected_by_split and p not in expected_by_split[manifest_split]:
+                errors.append(f"manifest_wrong_partition:{mf.name}:{line}")
+            if "images" not in p.parts or not yolo_label_path(p).is_file():
+                errors.append(f"manifest_missing_label:{mf.name}:{line}")
+    for split in expected_by_split:
+        for scope in ("all", "night"):
+            if not (yolo_dir / "manifests" / f"{split}_{scope}.txt").is_file():
+                errors.append(f"missing_manifest:{split}_{scope}")
 
     result = {"valid": len(errors) == 0, "error_count": len(errors), "errors": errors[:50], "split_stats": stats}
     if not result["valid"]:

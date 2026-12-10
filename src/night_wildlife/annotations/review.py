@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
 from typing import Any
 
 import pandas as pd
@@ -183,3 +184,36 @@ def import_reviewed_annotations(
     }
     write_json(cfg.metadata_dir / "review_import_report.json", report)
     return report
+def reuse_detection_annotations(cfg: ProjectConfig, source: Path) -> None:
+    """Carry archived boxes, masks and eligibility into new visual metadata."""
+    from night_wildlife.common.io_utils import read_json
+
+    destination = cfg.metadata_dir
+    if source.resolve() == destination.resolve() or (destination / "object_annotations.csv").exists():
+        raise ValueError("Reuse detection annotations only in a newly preprocessed output root.")
+    if read_json(source / "species_mapping.json")["yolo_classes"] != read_json(destination / "species_mapping.json")["yolo_classes"]:
+        raise ValueError("Archived detection boxes use a different YOLO class mapping.")
+    identity = {"image_id": str, "location": str, "sequence_id": str, "content_hash": str}
+    old = pd.read_csv(source / "master_metadata.csv", dtype=identity).set_index("image_id")
+    new = pd.read_csv(destination / "master_metadata.csv", dtype=identity).set_index("image_id")
+    if not old.index.is_unique or not new.index.is_unique or set(old.index) != set(new.index):
+        raise ValueError("Archived detection metadata describes different image IDs.")
+    old = old.reindex(new.index)
+    for column in ("content_hash", "integrity_status", "original_category_ids", "mapped_class_id"):
+        if not old[column].fillna("").equals(new[column].fillna("")):
+            raise ValueError(f"Cannot reuse detection metadata after changes to {column}.")
+    fields = ["num_detections", "num_valid_boxes", "max_detection_confidence", "annotation_source",
+              "annotation_review_status", "eligibility_status", "rejection_reason", "mask_available", "mask_path"]
+    boxes = source / "object_annotations.csv"
+    if not boxes.is_file():
+        raise FileNotFoundError(boxes)
+    new[fields] = old[fields]
+    new = new.reset_index()
+    eligible = new["eligibility_status"].isin(["eligible_positive", "eligible_negative"])
+    for name, data in (("master_metadata.csv", new), ("eligible_images.csv", new[eligible]),
+                       ("rejected_images.csv", new[~eligible])):
+        target = destination / name
+        temporary = target.with_suffix(".tmp")
+        data.to_csv(temporary, index=False)
+        temporary.replace(target)
+    shutil.copy2(boxes, destination / boxes.name)

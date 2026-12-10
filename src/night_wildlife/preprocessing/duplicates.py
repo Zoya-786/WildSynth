@@ -7,7 +7,6 @@ from collections import defaultdict
 from pathlib import Path
 
 import cv2
-import numpy as np
 import pandas as pd
 
 
@@ -45,7 +44,7 @@ def assign_duplicate_groups(
     """Assign deterministic exact `duplicate_group` IDs (and optional `near_duplicate_group`).
 
     Exact duplicates share identical `content_hash`. Unique files receive empty string `""`.
-    Near-duplicates use prefix bucketing to avoid naive O(N^2) all-pairs comparison.
+    Near-duplicates use disjoint bit-block bucketing to shortlist candidate pairs.
     """
     out = df.copy()
     if "content_hash" in out.columns:
@@ -68,22 +67,12 @@ def assign_duplicate_groups(
     return out
 
 
-def _hamming_hex(a: str, b: str) -> int:
-    return (int(a, 16) ^ int(b, 16)).bit_count()
-
-
 def _bucketed_near_duplicates(phashes: list[str], hamming_threshold: int = 4) -> list[str]:
-    """Group perceptual hashes using 4-chunk pigeonhole bucketing (fast sub-quadratic)."""
+    """Join hashes within the threshold using at least one exact shared bit block."""
+    if not 0 <= hamming_threshold <= 63:
+        raise ValueError("near_duplicate_hamming_threshold must be between 0 and 63")
     n = len(phashes)
     groups = [""] * n
-    buckets: dict[tuple[int, str], list[int]] = defaultdict(list)
-
-    for idx, ph in enumerate(phashes):
-        if len(ph) != 16:
-            continue
-        for part in range(4):
-            buckets[(part, ph[part * 4 : (part + 1) * 4])].append(idx)
-
     parent = list(range(n))
 
     def find(x: int) -> int:
@@ -97,16 +86,25 @@ def _bucketed_near_duplicates(phashes: list[str], hamming_threshold: int = 4) ->
         if ra != rb:
             parent[rb] = ra
 
-    for indices in buckets.values():
-        if len(indices) < 2:
+    # k differing bits cannot affect every one of k + 1 disjoint blocks.
+    parts = hamming_threshold + 1
+    blocks = [(64 * i // parts, 64 * (i + 1) // parts) for i in range(parts)]
+    buckets: dict[tuple[int, int], list[tuple[int, int]]] = defaultdict(list)
+    first_by_hash: dict[int, int] = {}
+    for index, value in enumerate(phashes):
+        if len(value) != 16:
             continue
-        for i in range(len(indices)):
-            idx_a = indices[i]
-            ph_a = phashes[idx_a]
-            for j in range(i + 1, len(indices)):
-                idx_b = indices[j]
-                if _hamming_hex(ph_a, phashes[idx_b]) <= hamming_threshold:
-                    union(idx_a, idx_b)
+        digest = int(value, 16)
+        if digest in first_by_hash:
+            union(index, first_by_hash[digest])
+            continue
+        first_by_hash[digest] = index
+        for start, end in blocks:
+            key = (start, (digest >> start) & ((1 << (end - start)) - 1))
+            for candidate_hash, candidate in buckets[key]:
+                if (candidate_hash ^ digest).bit_count() <= hamming_threshold:
+                    union(index, candidate)
+            buckets[key].append((digest, index))
 
     comp_members: dict[int, list[int]] = defaultdict(list)
     for idx, ph in enumerate(phashes):

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from night_wildlife.preprocessing.duplicates import assign_duplicate_groups, compute_file_hash
+from night_wildlife.preprocessing.duplicates import _bucketed_near_duplicates, assign_duplicate_groups, compute_file_hash
 from night_wildlife.preprocessing.integrity import verify_single_image
 from tests.fixtures.mock_iwildcam import create_mock_iwildcam_dataset
 
@@ -60,6 +60,12 @@ class TestIntegrityAndDuplicates(unittest.TestCase):
         self.assertEqual(grouped.loc[0, "duplicate_group"], grouped.loc[1, "duplicate_group"])
         self.assertNotEqual(grouped.loc[0, "duplicate_group"], "")
         self.assertEqual(grouped.loc[2, "duplicate_group"], "")
+
+    def test_near_duplicate_detected_when_all_old_prefixes_differ(self):
+        groups = _bucketed_near_duplicates(["0000000000000000", "0001000100010001", "ffffffffffffffff"])
+        self.assertTrue(groups[0])
+        self.assertEqual(groups[0], groups[1])
+        self.assertEqual(groups[2], "")
 
 
 if __name__ == "__main__":

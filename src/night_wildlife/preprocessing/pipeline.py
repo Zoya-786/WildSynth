@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 from tqdm import tqdm
 
-from night_wildlife.common.config import ProjectConfig
+from night_wildlife.common.config import ProjectConfig, compute_dict_fingerprint
 from night_wildlife.common.io_utils import ensure_dir, write_json
 from night_wildlife.common.species import SpeciesMapping, build_species_mapping
 from night_wildlife.preprocessing.duplicates import (
@@ -19,9 +20,12 @@ from night_wildlife.preprocessing.duplicates import (
     compute_file_hash,
 )
 from night_wildlife.preprocessing.illumination import (
-    classify_illumination,
+    EXIF_TAGS,
+    FEATURE_VERSION,
+    PixelQualityStats,
     classify_timestamp_condition,
     compute_pixel_quality_stats,
+    preliminary_predictions,
 )
 from night_wildlife.preprocessing.integrity import verify_single_image
 from night_wildlife.preprocessing.metadata import inspect_gps_locations, parse_images_metadata
@@ -41,6 +45,25 @@ def _process_single_record(
     illum_cfg = prep_cfg.get("illumination", {})
     rt_cfg = prep_cfg.get("runtime", {})
 
+    px = PixelQualityStats()
+
+    def capture(image):
+        nonlocal px
+        px = compute_pixel_quality_stats(
+            image,
+            thumbnail_max_side=int(rt_cfg.get("thumbnail_max_side", 256)),
+            dark_pixel_threshold=int(illum_cfg.get("dark_pixel_threshold", 40)),
+            grayscale_diff_threshold=float(illum_cfg.get("grayscale_channel_diff_threshold", 5.0)),
+            brightness_thresholds=illum_cfg.get("brightness_thresholds", {}),
+            compute_blur=bool(illum_cfg.get("compute_blur_score", True)),
+            very_dark_pixel_threshold=int(illum_cfg.get("very_dark_pixel_threshold", 20)),
+            bright_pixel_threshold=int(illum_cfg.get("bright_pixel_threshold", 150)),
+            grayscale_min_pixel_ratio=float(illum_cfg.get("grayscale_min_pixel_ratio", 0.92)),
+            grayscale_max_mean_saturation=float(illum_cfg.get("grayscale_max_mean_saturation", 0.12)),
+            crop_margins=tuple(illum_cfg.get("crop_margins", (0, 0, 0, 0))),
+            inspect_exif=bool(illum_cfg.get("inspect_exif", True)),
+        )
+
     integ = verify_single_image(
         image_path=img_path,
         allowed_extensions=integ_cfg.get("allowed_extensions", [".jpg", ".jpeg", ".png"]),
@@ -49,6 +72,7 @@ def _process_single_record(
         damaged_handling=str(integ_cfg.get("damaged_handling", "exclude")),
         enable_repair_copy=bool(integ_cfg.get("enable_repair_copy", False)),
         repaired_dir=repaired_dir,
+        on_decoded=capture,
     )
 
     content_hash = ""
@@ -76,19 +100,16 @@ def _process_single_record(
         night_end_hour=int(ts_cfg.get("night_end_hour", 5)),
     )
 
-    if usable_for_pixels:
-        px = compute_pixel_quality_stats(
-            pixel_path,
-            thumbnail_max_side=int(rt_cfg.get("thumbnail_max_side", 256)),
-            dark_pixel_threshold=int(illum_cfg.get("dark_pixel_threshold", 40)),
-            grayscale_diff_threshold=float(illum_cfg.get("grayscale_channel_diff_threshold", 5.0)),
-            brightness_thresholds=illum_cfg.get("brightness_thresholds", {}),
-            compute_blur=bool(illum_cfg.get("compute_blur_score", True)),
-        )
-    else:
-        px = compute_pixel_quality_stats(Path("__nonexistent__"))
+    if integ.integrity_status == "repaired_copy":
+        from PIL import Image
 
-    illum = classify_illumination(ts_condition, px.brightness_level, px.is_grayscale_like)
+        with Image.open(pixel_path) as image:
+            capture(image)
+    elif not usable_for_pixels:
+        px = PixelQualityStats()
+
+    features = asdict(px)
+    extra = features.pop("extra")
 
     width = integ.width if integ.width is not None else record.get("metadata_width")
     height = integ.height if integ.height is not None else record.get("metadata_height")
@@ -103,18 +124,14 @@ def _process_single_record(
         "integrity_error": integ.integrity_error,
         "content_hash": content_hash,
         "perceptual_hash": perceptual_hash,
-        "brightness_mean": px.brightness_mean,
-        "brightness_std": px.brightness_std,
-        "brightness_percentiles": px.brightness_percentiles,
-        "contrast": px.contrast,
-        "dark_pixel_ratio": px.dark_pixel_ratio,
-        "color_difference": px.color_difference,
-        "saturation_mean": px.saturation_mean,
-        "blur_score": px.blur_score,
-        "brightness_level": px.brightness_level,
-        "is_grayscale_like": px.is_grayscale_like,
+        **features,
+        **{f"brightness_hist_{i}": extra.get(f"brightness_hist_{i}") for i in range(8)},
+        **{f"exif_{name}": extra.get(f"exif_{name}") for name in EXIF_TAGS.values()},
+        "exif_present": extra.get("exif_present", False),
+        "exif_read_error": extra.get("exif_read_error", False),
+        "exif_flash_fired": extra.get("exif_flash_fired"),
+        "original_datetime": record.get("datetime"),
         "timestamp_condition": ts_condition,
-        **illum,
     }
 
 
@@ -138,7 +155,7 @@ def _apply_species_mapping_and_eligibility(
         acceptable_integrity.add("repaired_copy")
 
     for row in out.itertuples(index=False):
-        raw_cats = str(row.original_category_ids or "").strip()
+        raw_cats = "" if pd.isna(row.original_category_ids) else str(row.original_category_ids).strip()
         cat_list = [int(c) for c in raw_cats.split(";") if c != ""]
         cid, sp_name, map_status = species_mapping.map_category_ids(cat_list)
         mapped_ids.append(cid)
@@ -198,7 +215,9 @@ def run_preprocessing(
     rt_cfg = cfg.preprocessing.get("runtime", {})
     eff_limit = limit if limit is not None else rt_cfg.get("limit")
     eff_resume = bool(rt_cfg.get("resume", True) if resume is None else resume)
-    num_workers = max(1, int(rt_cfg.get("num_workers", 4)))
+    num_workers = min(8, max(1, int(rt_cfg.get("num_workers", 4))))
+    if cfg.preprocessing.get("integrity", {}).get("enable_repair_copy", False):
+        num_workers = 1  # Pillow's truncated-image decode setting is process-wide.
     chunk_size = max(1, int(rt_cfg.get("chunk_size", 2000)))
 
     logger.info("Parsing training metadata from %s", cfg.train_annotations_path)
@@ -209,11 +228,30 @@ def run_preprocessing(
     )
     gps_info = inspect_gps_locations(cfg.gps_locations_path)
 
-    ckpt_dir = ensure_dir(cfg.metadata_dir / "checkpoints")
+    annotation_stat = cfg.train_annotations_path.stat()
+    extraction_config = {key: value for key, value in cfg.preprocessing.get("illumination", {}).items()
+                         if key not in {"rules", "review", "classifier"}}
+    feature_signature = compute_dict_fingerprint({
+        "version": FEATURE_VERSION,
+        "thumbnail": rt_cfg.get("thumbnail_max_side", 256),
+        "extraction": {key: value for key, value in extraction_config.items() if key != "timestamp"},
+    })
+    cache_key = compute_dict_fingerprint({
+        "version": FEATURE_VERSION, "raw_root": str(cfg.raw_root.resolve()),
+        "annotations": [annotation_stat.st_size, annotation_stat.st_mtime_ns],
+        "limit": eff_limit, "chunk_size": chunk_size,
+        "thumbnail": rt_cfg.get("thumbnail_max_side", 256),
+        "integrity": cfg.preprocessing.get("integrity", {}),
+        "duplicates": cfg.preprocessing.get("duplicates", {}),
+        "extraction": extraction_config,
+    })
+    ckpt_dir = ensure_dir(cfg.metadata_dir / "checkpoints" / cache_key[:20])
     master_csv = cfg.metadata_dir / "master_metadata.csv"
+    if master_csv.exists() and (cfg.metadata_dir / "object_annotations.csv").exists():
+        raise ValueError("Preprocessing would replace annotated metadata. Use apply-illumination for new "
+                         "rules/reviews, or select a new --outputs-root for feature extraction changes.")
 
-    records = meta_df.to_dict(orient="records")
-    total_records = len(records)
+    total_records = len(meta_df)
 
     processed_chunks: list[pd.DataFrame] = []
     num_chunks = (total_records + chunk_size - 1) // chunk_size
@@ -228,7 +266,7 @@ def run_preprocessing(
 
             start = chunk_idx * chunk_size
             end = min(total_records, start + chunk_size)
-            batch = records[start:end]
+            batch = meta_df.iloc[start:end].to_dict(orient="records")
             results = list(
                 tqdm(
                     executor.map(
@@ -241,12 +279,23 @@ def run_preprocessing(
                 )
             )
             chunk_df = pd.DataFrame(results)
-            chunk_df.to_csv(chunk_path, index=False)
+            temporary = chunk_path.with_suffix(".tmp")
+            chunk_df.to_csv(temporary, index=False)
+            temporary.replace(chunk_path)
             processed_chunks.append(chunk_df)
 
     full_df = pd.concat(processed_chunks, ignore_index=True) if processed_chunks else pd.DataFrame()
 
     if not full_df.empty:
+        full_df["feature_signature"] = feature_signature
+        full_df.drop(columns=["original_image_path", "effective_image_path"], errors="ignore").to_csv(
+            cfg.metadata_dir / f"{FEATURE_VERSION}.csv", index=False,
+        )
+        rule_config = cfg.preprocessing.get("illumination", {}).get("rules", {})
+        preliminary = preliminary_predictions(full_df, rule_config)
+        snapshot = ensure_dir(cfg.metadata_dir / "illumination_versions" / preliminary["classification_version"].iloc[0])
+        preliminary.assign(image_id=full_df["image_id"]).to_csv(snapshot / "labels.csv", index=False)
+        full_df = pd.concat([full_df, preliminary], axis=1)
         dup_cfg = cfg.preprocessing.get("duplicates", {})
         full_df = assign_duplicate_groups(
             full_df,
@@ -302,7 +351,9 @@ def _compute_category_stats_for_mapping(df: pd.DataFrame) -> pd.DataFrame:
     exploded: dict[int, list[Any]] = {}
 
     for rec in valid_df.itertuples(index=False):
-        cats = [int(c) for c in str(rec.original_category_ids or "").split(";") if c != ""]
+        cats = [] if pd.isna(rec.original_category_ids) else [
+            int(c) for c in str(rec.original_category_ids).split(";") if c
+        ]
         names = str(rec.original_species_names or "").split(";")
         for cid, cname in zip(cats, names):
             exploded.setdefault(cid, []).append(

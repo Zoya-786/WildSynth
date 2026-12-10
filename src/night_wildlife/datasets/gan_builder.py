@@ -12,6 +12,7 @@ import pandas as pd
 from night_wildlife.common.config import ProjectConfig
 from night_wildlife.common.io_utils import ensure_dir, write_json
 from night_wildlife.datasets.yolo_builder import link_or_copy_file
+from night_wildlife.splitting.splitter import audit_split_leakage, verify_frozen_membership
 
 logger = logging.getLogger(__name__)
 
@@ -26,18 +27,24 @@ def build_gan_ready_dataset(cfg: ProjectConfig) -> dict[str, Any]:
     # Strict research integrity guard: never allow val or test images into GAN training domains
     if (df["split"].astype(str) != "train").any():
         raise RuntimeError("Research integrity violation: non-train split rows found in train_manifest.csv.")
+    held = [pd.read_csv(cfg.splits_dir / f"{name}_manifest.csv",
+                        dtype={"image_id": str, "location": str, "sequence_id": str}).assign(split=name)
+            for name in ("val", "test")]
+    membership = pd.concat([df, *held], ignore_index=True)
+    verify_frozen_membership(cfg.splits_dir, membership)
+    if not membership["image_id"].is_unique or not audit_split_leakage(membership)["leakage_free"]:
+        raise ValueError("Generation-ready inputs overlap held-out detector partitions.")
 
     gan_cfg = cfg.splitting.get("gan_ready", {})
     link_mode = str(gan_cfg.get("link_mode", "auto"))
     include_bg = bool(gan_cfg.get("include_backgrounds", False))
-    day_types = set(gan_cfg.get("day_illumination_types", ["day_normal", "day_low_light"]))
-    night_types = set(gan_cfg.get("night_illumination_types", ["night_ir_like", "night_rgb"]))
+    backgrounds = df[df["eligibility_status"].eq("eligible_negative")].copy()
 
     if not include_bg:
         df = df[df["eligibility_status"] == "eligible_positive"].copy()
 
-    train_a_df = df[df["illumination_type"].isin(day_types)].copy()
-    train_b_df = df[df["illumination_type"].isin(night_types)].copy()
+    train_a_df = df[df["final_illumination_domain"].eq("day")].copy()
+    train_b_df = df[df["final_illumination_domain"].eq("night")].copy()
 
     gan_dir = ensure_dir(cfg.gan_ready_dir)
     for sub in ("trainA", "trainB", "manifests", "mask_metadata"):
@@ -83,6 +90,15 @@ def build_gan_ready_dataset(cfg: ProjectConfig) -> dict[str, Any]:
         [train_a_df.assign(gan_domain="trainA"), train_b_df.assign(gan_domain="trainB")],
         ignore_index=True,
     )
+    manifest_dir = gan_dir / "manifests"
+    train_b_df[train_b_df["ir_like"].eq(True)].to_csv(manifest_dir / "night_ir_like.csv", index=False)
+    train_b_df[~train_b_df["ir_like"].eq(True)].to_csv(manifest_dir / "night_rgb.csv", index=False)
+    train_b_df[train_b_df["extreme_low_light"].eq(True)].to_csv(manifest_dir / "night_extreme_low_light.csv", index=False)
+    backgrounds.to_csv(manifest_dir / "backgrounds.csv", index=False)
+    objects = cfg.metadata_dir / "object_annotations.csv"
+    if objects.exists():
+        boxes = pd.read_csv(objects, dtype={"image_id": str})
+        boxes[boxes["image_id"].isin(combined["image_id"])].to_csv(manifest_dir / "object_annotations.csv", index=False)
     if not combined.empty:
         combined[["gan_domain", *mask_cols]].to_csv(
             gan_dir / "mask_metadata" / "gan_mask_metadata.csv", index=False
@@ -114,6 +130,14 @@ def build_gan_ready_dataset(cfg: ProjectConfig) -> dict[str, Any]:
         "include_backgrounds": include_bg,
         "trainA_day_count": len(train_a_df),
         "trainB_night_count": len(train_b_df),
+        "classification_versions": sorted(df["classification_version"].dropna().unique()),
+        "background_count": len(backgrounds),
+        "uncertain_excluded": int(df["final_illumination_domain"].eq("uncertain").sum()),
+        "night_ir_like": int(train_b_df["ir_like"].eq(True).sum()),
+        "night_rgb": int((~train_b_df["ir_like"].eq(True)).sum()),
+        "night_extreme_low_light": int(train_b_df["extreme_low_light"].eq(True).sum()),
+        "trainA_boxes_available": int(train_a_df["num_valid_boxes"].gt(0).sum()),
+        "trainB_boxes_available": int(train_b_df["num_valid_boxes"].gt(0).sum()),
         "trainA_species": {str(k): int(v) for k, v in sp_a.items()},
         "trainB_species": {str(k): int(v) for k, v in sp_b.items()},
         "trainA_mean_brightness": (

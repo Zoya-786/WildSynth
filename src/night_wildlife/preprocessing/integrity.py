@@ -5,7 +5,7 @@ from __future__ import annotations
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 import cv2
 import numpy as np
@@ -44,6 +44,7 @@ def verify_single_image(
     damaged_handling: str = "exclude",
     enable_repair_copy: bool = False,
     repaired_dir: Path | None = None,
+    on_decoded: Callable[[Image.Image], None] | None = None,
 ) -> IntegrityResult:
     """Run multi-stage integrity check on a single image without modifying the original."""
     if not image_path.exists() or not image_path.is_file():
@@ -94,6 +95,8 @@ def verify_single_image(
                     )
                 if strict_decode:
                     img.load()
+                if on_decoded is not None:
+                    on_decoded(img)
 
             # Stage 3: Strict JPEG EOI check + OpenCV decode check for truncated JPEGs
             if strict_decode and ext in {".jpg", ".jpeg"} and not check_jpeg_eoi_marker(image_path):

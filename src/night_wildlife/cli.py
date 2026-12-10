@@ -9,7 +9,7 @@ from pathlib import Path
 
 from night_wildlife.annotations.masks import inspect_and_associate_masks
 from night_wildlife.annotations.megadetector import process_megadetector_annotations
-from night_wildlife.annotations.review import export_review_batch, import_reviewed_annotations
+from night_wildlife.annotations.review import export_review_batch, import_reviewed_annotations, reuse_detection_annotations
 from night_wildlife.common.config import load_project_config
 from night_wildlife.common.logging_utils import close_file_handlers, setup_logger
 from night_wildlife.datasets.gan_builder import build_gan_ready_dataset
@@ -17,8 +17,11 @@ from night_wildlife.datasets.yolo_builder import build_yolo_dataset, validate_yo
 from night_wildlife.evaluation.evaluator import run_evaluation
 from night_wildlife.inspection.eda import run_inspection_and_eda
 from night_wildlife.preprocessing.pipeline import run_preprocessing
+from night_wildlife.preprocessing.illumination_review import export_illumination_review, import_illumination_review
+from night_wildlife.preprocessing.illumination_model import apply_illumination, train_illumination_classifier
+from night_wildlife.preprocessing.illumination_report import illumination_report
 from night_wildlife.splitting.splitter import run_splitting
-from night_wildlife.training.trainer import collect_environment_info, train_baseline
+from night_wildlife.training.trainer import collect_environment_info, train_baseline, training_readiness
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -43,6 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ann = sub.add_parser("prepare-annotations", help="Process MegaDetector boxes and associate instance masks.")
     p_ann.add_argument("--skip-masks", action="store_true", help="Skip instance-masks inspection step.")
+    p_ann.add_argument("--reuse-from", type=Path, help="Preserve detection and mask records from an archived metadata directory.")
 
     sub.add_parser("inspect-masks", help="Inspect and associate instance-masks/ only.")
 
@@ -53,7 +57,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev_imp.add_argument("--manifest", type=Path, required=True, help="Path to review_manifest.csv.")
     p_rev_imp.add_argument("--labels-dir", type=Path, default=None, help="Optional directory with corrected YOLO .txt files.")
 
-    sub.add_parser("split", help="Create location/sequence/duplicate-safe frozen splits.")
+    p_split = sub.add_parser("split", help="Create or refresh location/sequence/duplicate-safe frozen splits.")
+    p_split.add_argument("--reuse-from", type=Path, help="Prior frozen splits directory to preserve in a new output root.")
+    p_illum_exp = sub.add_parser("export-illumination-review", help="Export CSV and compact contact sheets.")
+    p_illum_exp.add_argument("--output", type=Path, required=True)
+    p_illum_exp.add_argument("--mode", choices=["assisted", "blind"], default="assisted")
+    p_illum_exp.add_argument("--partition", choices=["train", "val", "test"], default="train")
+    p_illum_exp.add_argument("--max-samples", type=int)
+    p_illum_imp = sub.add_parser("import-illumination-review", help="Validate and store completed human reviews.")
+    p_illum_imp.add_argument("--manifest", type=Path, required=True)
+    p_illum_fit = sub.add_parser("train-illumination", help="Fit and validate a visual-only Random Forest.")
+    p_illum_fit.add_argument("--output", type=Path, required=True)
+    p_illum_apply = sub.add_parser("apply-illumination", help="Apply reviewed labels and optionally a trusted local classifier.")
+    p_illum_apply.add_argument("--model", type=Path)
+    sub.add_parser("illumination-report", help="Compare visual and timestamp labels and inspect EXIF coverage.")
 
     p_yolo = sub.add_parser("prepare-yolo", help="Build YOLO dataset, labels, and illumination manifests.")
     p_yolo.add_argument("--force-rebuild", action="store_true", help="Allow rebuilding over an existing fingerprint.")
@@ -73,6 +90,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_train.add_argument("--batch", type=int, default=None, help="Override configured batch size.")
     p_train.add_argument("--device", default=None, help="Override device (e.g. '0' or 'cpu').")
     p_train.add_argument("--dry-run", action="store_true", help="Validate plan and snapshot without launching training.")
+    p_train.add_argument("--allow-provisional-illumination", action="store_true")
+    p_ready = sub.add_parser("training-readiness", help="Check prepared data before baseline training.")
+    p_ready.add_argument("--experiment", choices=["baseline_A", "baseline_B"], default="baseline_B")
+    p_ready.add_argument("--allow-provisional-illumination", action="store_true")
 
     p_eval = sub.add_parser("evaluate", help="Evaluate baseline models and generate comparison reports.")
     p_eval.add_argument(
@@ -108,11 +129,14 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "inspect":
             run_inspection_and_eda(cfg, limit=args.limit)
         elif args.command == "preprocess":
-            run_preprocessing(cfg, limit=args.limit, resume=not args.no_resume)
+            run_preprocessing(cfg, limit=args.limit, resume=False if args.no_resume else None)
         elif args.command == "prepare-annotations":
-            process_megadetector_annotations(cfg)
-            if not args.skip_masks:
-                inspect_and_associate_masks(cfg)
+            if args.reuse_from is not None:
+                reuse_detection_annotations(cfg, args.reuse_from)
+            else:
+                process_megadetector_annotations(cfg)
+                if not args.skip_masks:
+                    inspect_and_associate_masks(cfg)
         elif args.command == "inspect-masks":
             inspect_and_associate_masks(cfg)
         elif args.command == "export-review":
@@ -120,7 +144,17 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "import-review":
             import_reviewed_annotations(cfg, args.manifest, corrected_labels_dir=args.labels_dir)
         elif args.command == "split":
-            run_splitting(cfg)
+            run_splitting(cfg, reuse_from=args.reuse_from)
+        elif args.command == "export-illumination-review":
+            print(json.dumps(export_illumination_review(cfg, args.output, args.mode, args.partition, args.max_samples)))
+        elif args.command == "import-illumination-review":
+            print(json.dumps(import_illumination_review(cfg, args.manifest)))
+        elif args.command == "train-illumination":
+            print(json.dumps(train_illumination_classifier(cfg, args.output), indent=2))
+        elif args.command == "apply-illumination":
+            print(json.dumps(apply_illumination(cfg, args.model)))
+        elif args.command == "illumination-report":
+            illumination_report(cfg)
         elif args.command == "prepare-yolo":
             build_yolo_dataset(cfg, force_rebuild=args.force_rebuild)
         elif args.command == "prepare-gan-data":
@@ -145,7 +179,10 @@ def main(argv: list[str] | None = None) -> int:
                 epochs_override=args.epochs,
                 batch_override=args.batch,
                 device_override=args.device,
+                allow_provisional_illumination=args.allow_provisional_illumination,
             )
+        elif args.command == "training-readiness":
+            print(json.dumps(training_readiness(cfg, args.experiment, args.allow_provisional_illumination)))
         elif args.command == "evaluate":
             run_evaluation(cfg, experiments=tuple(args.experiments), device=args.device)
         else:

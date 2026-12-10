@@ -29,5 +29,3 @@ yolo:
 gan_ready:
   link_mode: auto
   include_backgrounds: false
-  day_illumination_types: ["day_normal", "day_low_light"]
-  night_illumination_types: ["night_ir_like", "night_rgb"]
